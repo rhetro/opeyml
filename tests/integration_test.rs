@@ -168,3 +168,18 @@ fn test_philosophical_completeness() {
         "filled"
     );
 }
+
+#[test]
+fn test_forge_multi_entry_capacity_paths() {
+    let mut doc = Value::Null;
+
+    suture!(doc, .list = [1, 2, 3]);
+    suture!(doc, .pair = { "host": "localhost", "port": 8080 });
+
+    assert_eq!(biopsy!(&doc, .list[2]).unwrap().as_i64().unwrap(), 3);
+    assert_eq!(
+        biopsy!(&doc, .pair.host).unwrap().as_str().unwrap(),
+        "localhost"
+    );
+    assert_eq!(biopsy!(&doc, .pair.port).unwrap().as_i64().unwrap(), 8080);
+}

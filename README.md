@@ -1,73 +1,60 @@
-# Opeyml
+# opeyml
 
-**A declarative, zero-overhead YAML surgery DSL for Rust.**
+`opeyml` is a declarative macro library (`macro_rules!`-only, zero `unsafe`) for manipulating `serde_yaml::Value` trees in Rust without runtime path parsing.
 
-`opeyml` provides precise, Perl-like auto-vivification (automatically creating intermediate mappings and sequences) for `serde_yaml::Value` while bypassing runtime string parsing entirely. Every `.foo.bar[3].baz` traversal is resolved at compile time into static pointer chains, reducing complex topological mutations down to pure memory operations.
+It lowers YAML path expressions (`.foo.bar[3].baz`) directly into inline `serde_yaml::Value` reference traversals, `Mapping::entry` chains, and statically sized container allocations at compile time—providing both **auto-vivification** (Genesis Mode) and **non-destructive validated access** (Strict Mode) with zero procedural macro overhead.
 
-> **Note:** `opeyml` is the YAML counterpart to [`opejson`](https://github.com/rhetro/opejson). Both share the exact same zero-overhead architectural principles and surgical DSL, differentiated only by their target underlying AST.
+> **Note:** `opeyml` is the YAML counterpart to [`opejson`](https://github.com/rhetro/opejson), sharing the same declarative macro architecture and API split for `serde_yaml::Value`.
 
-## The Traversal Bottleneck
+## Design Philosophy
 
-Manually mutating nested `serde_yaml::Value` trees in Rust requires deep `Option` matching, verbose error handling, and runtime path parsing.
+1. **Zero Runtime Path Parsing:** Traditional dynamic path utilities tokenize path strings at runtime. `opeyml` expands path declarations directly into inline `get` / `get_mut` and `Mapping::entry` chains at compile time, with no intermediate path representation, no dynamic dispatch, and zero `unsafe` code.
+2. **Static Capacity Forging:** When assigning literal sequences (`[...]`) or mappings (`{ k: v, ... }`), `opeyml` counts elements at compile time and pre-allocates `Vec::with_capacity` and `serde_yaml::Mapping::with_capacity` to minimize incremental reallocations.
+3. **Explicit Mode Separation:** Permissive tree construction (`opeyml::genesis`) and validated operations on existing paths (`opeyml::strict`) are separated into distinct modules to prevent accidental data loss.
 
-`opeyml` eliminates this abstraction cost. By utilizing declarative macros, it compiles traversal paths into direct `get_mut()` sequences. The execution time is strictly bounded by the physical memory allocation of the underlying `IndexMap`, as the path routing overhead is mathematically reduced to zero.
+## Installation
 
-## Performance Proof: Zero-Overhead Routing
-
-Because `opeyml` does not parse string paths at runtime, it completely bypasses the traditional latency of dynamic data traversal. All traversal cost is resolved at compile time; runtime execution reduces to direct pointer chasing inside `IndexMap`.
-
-**Raw Throughput Benchmark (Release Mode):**
-```text
-=======================================================================
-[ OPEYML : ABSOLUTE THROUGHPUT VISUALIZED ]
-=======================================================================
-📍 256-Level Penetration: 424 µs
-🧵 100,000 Massive Sutures: 48.12 ms
------------------------------------------------------------------------
-🏆 Raw Throughput: 2,064,992 operations/sec
-=======================================================================
-```
-*Note: Reaching a depth of 256 levels completes in ~424µs. The 48ms spent on 100,000 sutures is almost entirely consumed by the inevitable heap allocation of `IndexMap::new()`. The calculation cost of path traversal is effectively zero.*
-
-## Architectural Boundaries
-
-To prevent accidental data destruction, `opeyml` categorizes operations into two strict modules.
-
-### 1. Genesis Mode (`opeyml::genesis::*`)
-Designed for structural creation, expansion, and merging.
-
-* **`suture!`**: Safe auto-vivification. Generates missing paths but will **not** destroy existing scalars to build them.
-* **`force_suture!`**: Destructive auto-vivification. **Will** overwrite existing scalars to force path creation.
-* **`implant!`**: Non-destructive void filler. Only writes to `Null` spaces.
-* **`graft!`**: Structural merge/append. Pushes to arrays or extends mappings.
-* **`mesh!`**: O(1) multi-dimensional matrix allocation.
-
-### 2. Strict Mode (`opeyml::strict::*`)
-Designed for precision surgery on existing topologies. Strict mode never creates structure; all operations assume the full path already exists.
-
-* **`biopsy!`**: Zero-allocation read. Returns `Option<&Value>`.
-* **`acquire!`**: Strict read. Returns `Result<&Value, Error>`, pinpointing the exact severed node on failure.
-* **`incise!`**: Strict write. Succeeds **only** if the path already exists.
-* **`excise!`**: Removes and returns a specific node from the tree.
-
-## Quick Start
-
-Add `opeyml` to your `Cargo.toml`:
+Add `opeyml` and `serde_yaml` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-opeyml = "0.1.0"
+opeyml = "0.1.1"
 serde_yaml = "0.9"
 ```
 
+## Architectural Boundaries
+
+### 1. Genesis Mode (`opeyml::genesis::*`)
+
+Designed for structural creation, expansion, and merging:
+
+* **`suture!`**: Safe auto-vivification. Creates missing mappings/sequences through `Null` slots; stops without overwriting existing scalars.
+* **`force_suture!`**: Destructive auto-vivification. Overwrites incompatible intermediate scalars or containers to construct the target path.
+* **`implant!`**: Null-only assignment. Writes only when the target is missing or `Null`, preserving existing non-`Null` values.
+* **`graft!`**: Structural merge/append. Extends `Mapping`s, appends `Sequence`s, or replaces mismatched types.
+* **`mesh!`**: Pre-allocated multi-dimensional sequence deployment (`Vec::with_capacity` at each dimension).
+* **`acquire!`**: Checked read returning `Result<&Value, opeyml::Error>` (`Error::PathNotFound` with the requested path on failure).
+
+### 2. Strict Mode (`opeyml::strict::*`)
+
+Designed for non-destructive probing and validated updates on existing paths:
+
+* **`biopsy!`**: Read-only probe returning `Option<&Value>` with zero path-parsing overhead.
+* **`incise!`**: Strict write returning `Option<()>`. Succeeds only if the full path already exists.
+* **`excise!`**: Removes and returns a mapping entry or sequence element (`Option<Value>`).
+
+## Quick Start
+
 ### Deep Mutation (Genesis)
+
 ```rust
 use opeyml::genesis::*;
 use serde_yaml::Value;
 
 fn main() {
     let mut doc = Value::Null;
-    // Automatically builds the mapping structure
+
+    // Automatically builds intermediate mappings and sequences
     suture!(doc, .metadata.name = "nginx");
     suture!(doc, .spec.containers[0].image = "nginx:latest");
 
@@ -77,42 +64,46 @@ fn main() {
 ```
 
 ### Precision Read & Write (Strict)
+
 ```rust
 use opeyml::strict::*;
 use serde_yaml::Value;
+
 fn main() {
     let mut doc = Value::Null;
-    // Zero-allocation read
+
+    // Read-only probe (no path parsing)
     if let Some(version) = biopsy!(&doc, .system.kernel.version) {
         println!("Kernel: {}", version.as_str().unwrap());
-}
+    }
 
-    // Strict update (fails silently if the path does not exist)
+    // Strict update (returns None if the path does not exist)
     let _ = incise!(doc, .system.kernel.version = "6.2.0");
 }
 ```
 
 ## Heterogeneous Key Routing
 
-`opeyml` supports mixing identifiers, literals, array indices, and dynamic expressions in a single static chain:
+`opeyml` supports mixing identifiers, literals, numeric YAML keys, sequence indices, and runtime expressions in a single path:
 
-* `.ident` — Standard identifier (`.metadata`)
-* `."literal"` — String literal (`."http-status"`)
-* `.404` — Numeric map key (`.404`)
+* `.ident` — Identifier key (`.metadata`)
+* `."literal"` — String literal key (`."http-status"`)
+* `.404` — Numeric mapping key (`.404`)
 * `.(expr)` — Dynamic runtime expression (`.(var_name)`)
-* `[index]` — Sequence index (`[0]`)
+* `[index]` — Sequence index (`[0]`, cast via `as usize`)
 
 ```rust
 use opeyml::genesis::*;
 use serde_yaml::Value;
+
 fn main() {
     let mut doc = Value::Null;
     let trace_id = "x-request-id";
 
-// Mixes identifiers, dynamic variables, and numeric keys perfectly
-suture!(doc, .metadata.annotations.(trace_id) = "0xdeadbeef");
-suture!(doc, .openapi.responses.404.description = "Not Found");
-# }
+    // Mix identifiers, dynamic variables, and numeric keys in a single path
+    suture!(doc, .metadata.annotations.(trace_id) = "0xdeadbeef");
+    suture!(doc, .openapi.responses.404.description = "Not Found");
+}
 ```
 
 ## Comparison with Standard `serde_yaml`
@@ -122,8 +113,21 @@ suture!(doc, .openapi.responses.404.description = "Not Found");
 | **Deep Path Write** | 10+ lines of `match` / `as_mapping_mut` | `suture!(doc, .a.b.c = 1);` |
 | **Safe Read** | Nested `if let` chains | `biopsy!(&doc, .a.b.c)` |
 | **Strict Update** | Manual `Option` checks | `incise!(doc, .a.b.c = 1);` |
-| **Array Append** | `.as_sequence_mut().unwrap().push(...)` | `graft!(doc, .arr = [1]);` |
-| **Multi-dim Array** | Hand-written loops / nested `vec!` | `mesh!(doc, [3][3]);` |
+| **Sequence Append** | `.as_sequence_mut().unwrap().push(...)` | `graft!(doc, .arr = [1]);` |
+| **Multi-Dim Sequence** | Hand-written loops / nested `vec!` | `mesh!(doc, [3][3]);` |
+
+## Testing & Performance
+
+* **Test Coverage:** 18 integration tests + 3 doc-tests covering heterogeneous keys, multi-entry capacity forging, auto-vivification, type transitions, and extreme sequence gaps.
+* **Throughput** (`cargo test --release --test benchmark_test -- --nocapture` on AMD Ryzen 5 7430U, 6C/12T, 16GB DDR4-3200):
+  * **256-Level Deep Penetration:** `314.9 µs`
+  * **100,000 Massive Sutures:** `36.84 ms`
+  * **Aggregate Throughput:** `~2,698,499 operations/sec`
+  * **1,000,000 Nodes `mesh!` Allocation:** `36.39 ms`
+  * **100,000 Sequential `graft!` Appends:** `21.41 ms`
+  * **100,000 Destructive `force_suture!` Overwrites:** `16.80 ms`
+
+*Note: Runtime cost is bounded by `serde_yaml::Mapping` (`IndexMap`) allocations and lookups, as path routing is fully lowered at compile time.*
 
 ## License
 

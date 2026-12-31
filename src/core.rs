@@ -168,8 +168,9 @@ macro_rules! _excise {
 #[macro_export]
 #[doc(hidden)]
 macro_rules! __impl_yml_forge_count {
-    () => { 0usize };
-    ($_:tt $(, $rest:tt)* $(,)?) => { 1usize + $crate::__impl_yml_forge_count!($($rest)*) };
+    ($_:tt) => {
+        1usize
+    };
 }
 
 #[macro_export]
@@ -177,14 +178,15 @@ macro_rules! __impl_yml_forge_count {
 macro_rules! __impl_yml_forge {
     ([ ]) => { $crate::serde_yaml::Value::Sequence(std::vec::Vec::new()) };
     ([ $($item:tt),+ $(,)? ]) => {{
-        let cap = $crate::__impl_yml_forge_count!($($item)*);
-        let mut v = std::vec::Vec::with_capacity(cap);
+        const __FORGE_CAP: usize = 0usize $(+ $crate::__impl_yml_forge_count!($item))*;
+        let mut v = std::vec::Vec::with_capacity(__FORGE_CAP);
         $( v.push($crate::__impl_yml_forge!($item)); )*
         $crate::serde_yaml::Value::Sequence(v)
     }};
     ({ }) => { $crate::serde_yaml::Value::Mapping($crate::serde_yaml::Mapping::new()) };
     ({ $($key:tt : $val:tt),+ $(,)? }) => {{
-        let mut m = $crate::serde_yaml::Mapping::new();
+        const __FORGE_CAP: usize = 0usize $(+ $crate::__impl_yml_forge_count!($key))*;
+        let mut m = $crate::serde_yaml::Mapping::with_capacity(__FORGE_CAP);
         $(
             m.insert(
                 $crate::serde_yaml::Value::from($key),
